@@ -1,0 +1,13 @@
+schema_version = "1.0.0"
+
+id = "lowpoly_uv_tools"
+version = "0.1.1"
+name = "Low Poly UV Tools"
+tagline = "Fast setup, straightening, copying and packing for low-poly UVs"
+maintainer = "Low Poly UV Tools contributors"
+type = "add-on"
+
+blender_version_min = "5.0.0"
+
+license = ["SPDX:GPL-3.0-or-later"]
+tags = ["UV", "Modeling"]
