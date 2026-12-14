@@ -1,7 +1,7 @@
 schema_version = "1.0.0"
 
 id = "lowpoly_uv_tools"
-version = "0.1.1"
+version = "0.1.2"
 name = "Low Poly UV Tools"
 tagline = "Fast setup, straightening, copying and packing for low-poly UVs"
 maintainer = "Low Poly UV Tools contributors"

@@ -174,75 +174,128 @@ def _edge_between(a, b):
     return None
 
 
-def _try_map(src_faces, tgt_faces, sf0, tf0, offset, reverse):
-    """Grow a face/corner correspondence from (sf0 -> tf0). Returns {src_loop: tgt_loop} or None."""
-    n0 = len(sf0.loops)
+def _try_map(src_faces, tgt_faces, sf0, tf0, offset, reverse, place=None):
+    """Grow a face/corner correspondence from (sf0 -> tf0). Returns {src_loop: tgt_loop} or None.
+
+    place(src_face, tgt_face) -> distance; used to choose between faces on a non-manifold edge.
+    """
     loop_map = {}
     vmap = {}
     used_targets = set()
 
-    def assign(sf, tf, off, rev):
+    def corners(sf, tf, off, rev):
         n = len(sf.loops)
-        sl, tl = list(sf.loops), list(tf.loops)
-        for i in range(n):
-            t = tl[(off - i) % n] if rev else tl[(off + i) % n]
-            s = sl[i]
+        tl = list(tf.loops)
+        return [(s, tl[(off - i) % n] if rev else tl[(off + i) % n]) for i, s in enumerate(sf.loops)]
+
+    def fits(sf, tf, off, rev):
+        """True if mapping sf -> tf this way agrees with every vertex mapped so far."""
+        if tf in used_targets:
+            return False
+        targets = set(vmap.values())
+        for s, t in corners(sf, tf, off, rev):
             prev = vmap.get(s.vert)
             if prev is not None and prev is not t.vert:
                 return False
+            if prev is None and t.vert in targets:
+                return False  # two source verts would land on one target vert
+        return True
+
+    def assign(sf, tf, off, rev):
+        if not fits(sf, tf, off, rev):
+            return False
+        for s, t in corners(sf, tf, off, rev):
             vmap[s.vert] = t.vert
             loop_map[s] = t
         used_targets.add(tf)
+        done.add(sf)
         return True
 
+    def orient(sf2, tf2, a, b):
+        """(offset, reversed) that maps sf2 onto tf2 with edge a-b on its mapped edge, or None."""
+        n = len(sf2.loops)
+        if len(tf2.loops) != n:
+            return None
+        sl, tl = list(sf2.loops), list(tf2.loops)
+        j = next(i for i, l in enumerate(sl) if l.vert is a)
+        k = next((i for i, l in enumerate(tl) if l.vert is vmap[a]), None)
+        if k is None:
+            return None
+        # Which way round each face does the shared edge run (a -> b or b -> a)?
+        s_dir = 1 if sl[(j + 1) % n].vert is b else -1
+        tb = vmap[b]
+        if tl[(k + 1) % n].vert is tb:
+            t_dir = 1
+        elif tl[(k - 1) % n].vert is tb:
+            t_dir = -1
+        else:
+            return None
+        rev = s_dir != t_dir
+        return ((k + j) % n if rev else (k - j) % n), rev
+
+    done = set()
     if not assign(sf0, tf0, offset, reverse):
         return None
-    done = {sf0}
     queue = deque([(sf0, tf0)])
-    while queue:
-        sf, tf = queue.popleft()
-        for edge in sf.edges:
-            s_nbrs = [g for g in edge.link_faces if g is not sf and g in src_faces]
-            a, b = edge.verts
-            t_edge = _edge_between(vmap[a], vmap[b])
-            if t_edge is None:
-                return None
-            t_nbrs = [g for g in t_edge.link_faces if g is not tf and g in tgt_faces]
-            if len(s_nbrs) != len(t_nbrs):
-                return None
-            if not s_nbrs:
-                continue
-            if len(s_nbrs) > 1:
-                return None  # non-manifold inside the group: too ambiguous to match
-            sf2, tf2 = s_nbrs[0], t_nbrs[0]
-            if sf2 in done:
-                if loop_map[sf2.loops[0]].face is not tf2:
+
+    def grow():
+        while queue:
+            sf, tf = queue.popleft()
+            for edge in sf.edges:
+                s_nbrs = [g for g in edge.link_faces if g is not sf and g in src_faces]
+                a, b = edge.verts
+                t_edge = _edge_between(vmap[a], vmap[b])
+                if t_edge is None:
+                    return False
+                t_nbrs = [g for g in t_edge.link_faces if g is not tf and g in tgt_faces]
+                if len(s_nbrs) != len(t_nbrs):
+                    return False
+                if len(s_nbrs) != 1:
+                    # None, or a non-manifold edge (3+ faces) where which neighbour is which is
+                    # ambiguous: those faces are matched through other edges or in the second pass.
+                    continue
+                sf2, tf2 = s_nbrs[0], t_nbrs[0]
+                if sf2 in done:
+                    if loop_map[sf2.loops[0]].face is not tf2:
+                        return False
+                    continue
+                o = orient(sf2, tf2, a, b)
+                if o is None or not assign(sf2, tf2, *o):
+                    return False
+                queue.append((sf2, tf2))
+        return True
+
+    if not grow():
+        return None
+    # Second pass: faces only reachable through non-manifold edges (e.g. a fin on an edge).
+    progress = True
+    while progress and len(done) < len(src_faces):
+        progress = False
+        for sf in src_faces - done:
+            for edge in sf.edges:
+                a, b = edge.verts
+                if a not in vmap or b not in vmap:
+                    continue
+                t_edge = _edge_between(vmap[a], vmap[b])
+                if t_edge is None:
+                    continue
+                options = []
+                for tf in t_edge.link_faces:
+                    if tf not in tgt_faces or tf in used_targets:
+                        continue
+                    o = orient(sf, tf, a, b)
+                    if o is not None and fits(sf, tf, *o):
+                        options.append((place(sf, tf) if place else 0.0, tf, o))
+                if options:
+                    _, tf, o = min(options, key=lambda t: t[0])
+                    assign(sf, tf, *o)
+                    queue.append((sf, tf))
+                    break
+            if sf in done:
+                progress = True
+                if not grow():
                     return None
-                continue
-            if tf2 in used_targets or len(sf2.loops) != len(tf2.loops):
-                return None
-            # Orient sf2 -> tf2 from the shared edge's mapped vertices.
-            n = len(sf2.loops)
-            sl, tl = list(sf2.loops), list(tf2.loops)
-            j = next(i for i, l in enumerate(sl) if l.vert is a)
-            k = next((i for i, l in enumerate(tl) if l.vert is vmap[a]), None)
-            if k is None:
-                return None
-            # Which way round the face does the shared edge run (a -> b or b -> a)?
-            s_dir = 1 if sl[(j + 1) % n].vert is b else -1
-            tb = vmap[b]
-            if tl[(k + 1) % n].vert is tb:
-                t_dir = 1
-            elif tl[(k - 1) % n].vert is tb:
-                t_dir = -1
-            else:
-                return None
-            rev = s_dir != t_dir
-            off = (k + j) % n if rev else (k - j) % n
-            if not assign(sf2, tf2, off, rev):
-                return None
-            done.add(sf2)
-            queue.append((sf2, tf2))
+                break
     if len(done) != len(src_faces):
         return None
     return loop_map
@@ -269,23 +322,37 @@ def match_groups(src_faces, tgt_faces, seed, mirror_x):
     if len(src_verts) != len(tgt_verts):
         return None
     cs, ct = _centroid(src_verts), _centroid(tgt_verts)
-    flip = Vector((-1, 1, 1)) if mirror_x else Vector((1, 1, 1))
+    # mirror_x forces a mirrored match; otherwise both are scored and the closer fit wins,
+    # so left/right halves are detected without the user having to know.
+    # A part that is symmetric itself fits a straight and a mirrored match equally well.
+    # The first flip wins such ties: mirrored when the parts sit on opposite sides of X=0
+    # (left/right halves of a character), straight otherwise (plain duplicates).
+    mirror, same = Vector((-1, 1, 1)), Vector((1, 1, 1))
+    if mirror_x:
+        flips = [mirror]
+    elif cs.x * ct.x < 0:
+        flips = [mirror, same]
+    else:
+        flips = [same, mirror]
 
     best, best_score = None, math.inf
     n = len(seed.loops)
-    for tf in tgt_faces:
-        if len(tf.loops) != n:
-            continue
-        for reverse in (mirror_x, not mirror_x):
-            for offset in range(n):
-                m = _try_map(src_faces, tgt_faces, seed, tf, offset, reverse)
-                if m is None:
-                    continue
-                score = 0.0
-                for sl, tl in m.items():
-                    score += ((sl.vert.co - cs) * flip - (tl.vert.co - ct)).length_squared
-                if score < best_score:
-                    best, best_score = m, score
+    for flip in flips:
+        def place(sf, tf, flip=flip):
+            return ((sf.calc_center_median() - cs) * flip - (tf.calc_center_median() - ct)).length
+        for tf in tgt_faces:
+            if len(tf.loops) != n:
+                continue
+            for reverse in (False, True):
+                for offset in range(n):
+                    m = _try_map(src_faces, tgt_faces, seed, tf, offset, reverse, place)
+                    if m is None:
+                        continue
+                    score = 0.0
+                    for sl, tl in m.items():
+                        score += ((sl.vert.co - cs) * flip - (tl.vert.co - ct)).length_squared
+                    if score < best_score - 1e-9:
+                        best, best_score = m, score
     return best
 
 

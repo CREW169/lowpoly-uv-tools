@@ -332,7 +332,47 @@ def copy_errors():
     comps = uv_core.mesh_components(bm.faces)
     src = next(c for c in comps if all(v.co.y < 2 for f in c for v in f.verts))
     select(obj, bm, list(bm.faces), next(iter(src)))
-    print("  ->", expect_error(bpy.ops.lowpoly_uv.copy_matching, "match the source topology"))
+    print("  ->", expect_error(bpy.ops.lowpoly_uv.copy_matching, "match the source"))
+
+
+@test
+def copy_non_manifold_parts():
+    """Regression (LowPolyChar19 'thighs'): parts with an edge shared by 3 faces must still match."""
+    reset()
+    me = bpy.data.meshes.new("nm")
+    bm = bmesh.new()
+    for ox, sx in ((1.0, 1), (-1.0, -1)):  # source on +X, mirrored copy on -X
+        v = [bm.verts.new((ox + sx * x, y, z)) for x, y, z in
+             [(0, 0, 0), (0.5, 0, 0), (1, 0, 0), (0, 1, 0), (0.5, 1, 0), (1, 1, 0), (0.5, 0, 1), (0.5, 1, 1)]]
+        faces = [(0, 1, 4, 3), (1, 2, 5, 4), (1, 4, 7, 6)]  # fin on the middle edge 1-4: non-manifold
+        for idx in faces:
+            bm.faces.new([v[i] for i in (idx if sx > 0 else reversed(idx))])
+    uv = bm.loops.layers.uv.new("UVMap")
+    for f in bm.faces:
+        for l in f.loops:
+            l[uv].uv = (l.vert.co.y * 0.3 + l.vert.co.z * 0.2 + 0.1, abs(l.vert.co.x) * 0.4) if l.vert.co.x > 0 else (0.9, 0.9)
+    bm.to_mesh(me)
+    bm.free()
+    obj = bpy.data.objects.new("nm", me)
+    bpy.context.collection.objects.link(obj)
+    bm, uv = edit(obj)
+    src = [f for f in bm.faces if f.calc_center_median().x > 0]
+    assert any(len(e.link_faces) == 3 for e in bm.edges), "test mesh should be non-manifold"
+    select(obj, bm, list(bm.faces), src[0])
+    assert bpy.ops.lowpoly_uv.copy_matching(mirror_x=True) == {'FINISHED'}
+    bm, uv = edit(obj)
+    by_pos = {}
+    for f in bm.faces:
+        for l in f.loops:
+            co = l.vert.co
+            if co.x > 0:
+                by_pos[(round(co.x, 4), round(co.y, 4), round(co.z, 4))] = l[uv].uv.copy()
+    for f in bm.faces:
+        if f.calc_center_median().x < 0:
+            for l in f.loops:
+                co = l.vert.co
+                exp = by_pos[(round(-co.x, 4), round(co.y, 4), round(co.z, 4))]
+                assert (l[uv].uv - exp).length < 1e-5, f"{tuple(co)}: {tuple(l[uv].uv)} != {tuple(exp)}"
 
 
 # --------------------------------------------------------------------------- 4. pack

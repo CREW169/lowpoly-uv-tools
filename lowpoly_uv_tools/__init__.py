@@ -22,7 +22,7 @@ class LPUV_Settings(bpy.types.PropertyGroup):
     follow_mode: EnumProperty(name="Mode", items=FOLLOW_MODES, default='LENGTH_AVERAGE',
                               description="Edge length mode for Follow Active Quads")
     mirror_x: BoolProperty(name="Mirror X", default=False,
-                           description="Targets are mirrored across the object's local X axis")
+                           description="Force a mirrored match (off: mirrored parts are detected automatically)")
     flip_u: BoolProperty(name="Flip U", default=False,
                          description="Flip the copied UVs horizontally")
     pack_region: EnumProperty(name="Region", items=REGION_ITEMS, default='FULL')

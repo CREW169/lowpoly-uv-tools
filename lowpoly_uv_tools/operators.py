@@ -200,7 +200,7 @@ to every other selected face group with the same topology"""
     mirror_x: BoolProperty(
         name="Mirror X",
         description="Targets are mirror images of the source across the object's local X axis "
-                    "(left/right halves); matches them with reversed winding",
+                    "(left/right halves). Off: mirrored parts are detected automatically",
         default=False,
     )
     flip_u: BoolProperty(
@@ -238,9 +238,9 @@ to every other selected face group with the same topology"""
                 core.copy_uvs(mapping, uv, self.flip_u, pivot)
                 ok += 1
             if ok == 0:
-                hint = "" if self.mirror_x else " (mirrored halves may need Mirror X)"
                 raise UVToolError(
-                    f"None of the {failed} target group(s) match the source topology{hint}")
+                    f"None of the {failed} target group(s) match the source: they need the same "
+                    "number of faces, vertices and the same connections")
             bmesh.update_edit_mesh(obj.data)
         except UVToolError as ex:
             self.report({'ERROR'}, str(ex))
