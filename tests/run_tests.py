@@ -15,7 +15,7 @@ from mathutils import Vector
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 import lowpoly_uv_tools  # noqa: E402
-from lowpoly_uv_tools import uv_core  # noqa: E402
+from lowpoly_uv_tools import atlas, atlas_ops, uv_core  # noqa: E402
 
 lowpoly_uv_tools.register()
 
@@ -192,6 +192,43 @@ def straighten_only_touches_island():
 
 
 @test
+def straighten_overlap_check():
+    """self_overlap: ~0 for a straightened grid, > 1% around a 5-quad pole (Straighten then warns)."""
+    reset()
+    obj = grid_object()
+    bm, uv = edit(obj)
+    select(obj, bm, bm.faces, bm.faces[4])
+    bpy.ops.lowpoly_uv.straighten_follow()
+    bm, uv = edit(obj)
+    assert uv_core.self_overlap(bm.faces, uv) < 0.001
+    bpy.ops.object.mode_set(mode='OBJECT')
+    reset()
+    me = bpy.data.meshes.new("star")
+    bm = bmesh.new()
+    c = bm.verts.new((0, 0, 0))
+    n = 5
+    rim = [bm.verts.new((math.cos(a), math.sin(a), 0))
+           for a in (2 * math.pi * k / (2 * n) for k in range(2 * n))]
+    for k in range(n):
+        bm.faces.new([c, rim[2 * k], rim[2 * k + 1], rim[(2 * k + 2) % (2 * n)]])
+    uv = bm.loops.layers.uv.new("UVMap")
+    for f in bm.faces:
+        for l in f.loops:
+            l[uv].uv = (0.5 + l.vert.co.x * 0.4, 0.5 + l.vert.co.y * 0.4)
+    bm.to_mesh(me)
+    bm.free()
+    obj = bpy.data.objects.new("star", me)
+    bpy.context.collection.objects.link(obj)
+    bm, uv = edit(obj)
+    assert uv_core.self_overlap(bm.faces, uv) < 0.001, "flat star should not overlap before"
+    select(obj, bm, bm.faces, bm.faces[0])
+    assert bpy.ops.lowpoly_uv.straighten_follow() == {'FINISHED'}
+    bm, uv = edit(obj)
+    ov = uv_core.self_overlap(bm.faces, uv)
+    assert ov > 0.01, f"5 quads around one vertex can't lie flat as a grid; overlap {ov:.3f}"
+
+
+@test
 def straighten_errors():
     reset()
     bpy.ops.mesh.primitive_cone_add(vertices=6)
@@ -319,9 +356,14 @@ def copy_mirrored_flip_u_sync_on():
 @test
 def copy_errors():
     reset()
-    obj, bm, uv, src, tgt = two_part_object(mirror=False)
-    select(obj, bm, list(src), next(iter(src)))
+    bpy.ops.mesh.primitive_grid_add(x_subdivisions=3, y_subdivisions=3)  # one part, one UV island
+    grid = bpy.context.object
+    bm, uv = edit(grid)
+    select(grid, bm, list(bm.faces), bm.faces[0])
     print("  ->", expect_error(bpy.ops.lowpoly_uv.copy_matching, "only one face group"))
+    bpy.ops.object.mode_set(mode='OBJECT')
+    bpy.data.objects.remove(grid)
+    obj, bm, uv, src, tgt = two_part_object(mirror=False)
     # Different topology: delete one target face
     bm, uv = edit(obj)
     comps = uv_core.mesh_components(bm.faces)
@@ -375,6 +417,45 @@ def copy_non_manifold_parts():
                 assert (l[uv].uv - exp).length < 1e-5, f"{tuple(co)}: {tuple(l[uv].uv)} != {tuple(exp)}"
 
 
+@test
+def copy_seam_split_halves():
+    """One connected mesh cut by a seam at X=0: its two UV islands are the groups."""
+    reset()
+    me = bpy.data.meshes.new("halves")
+    bm = bmesh.new()
+    xs = [-2, -1, 0, 1, 2]
+    grid = {(x, y): bm.verts.new((x, y, 0.3 * abs(x))) for x in xs for y in (0, 1, 2)}
+    for i in range(4):
+        for y in (0, 1):
+            bm.faces.new([grid[xs[i], y], grid[xs[i + 1], y], grid[xs[i + 1], y + 1], grid[xs[i], y + 1]])
+    uv = bm.loops.layers.uv.new("UVMap")
+    for f in bm.faces:
+        right = f.calc_center_median().x > 0
+        for l in f.loops:
+            co = l.vert.co
+            # right half: a real layout; left half: its own (wrong) island elsewhere
+            l[uv].uv = (0.1 + co.x * 0.2, 0.1 + co.y * 0.2) if right else (0.9 - abs(co.x) * 0.05, 0.6 + co.y * 0.1)
+    bm.to_mesh(me)
+    bm.free()
+    obj = bpy.data.objects.new("halves", me)
+    bpy.context.collection.objects.link(obj)
+    bm, uv = edit(obj)
+    src = [f for f in bm.faces if f.calc_center_median().x > 0]
+    select(obj, bm, list(bm.faces), src[0])
+    assert bpy.ops.lowpoly_uv.copy_matching() == {'FINISHED'}, "mirror should be detected"
+    bm, uv = edit(obj)
+    right = {}
+    for f in bm.faces:
+        if f.calc_center_median().x > 0:
+            for l in f.loops:
+                right[(round(l.vert.co.x, 4), round(l.vert.co.y, 4))] = l[uv].uv.copy()
+    for f in bm.faces:
+        if f.calc_center_median().x < 0:
+            for l in f.loops:
+                exp = right[(round(-l.vert.co.x, 4), round(l.vert.co.y, 4))]
+                assert (l[uv].uv - exp).length < 1e-5, f"{tuple(l.vert.co)}: {tuple(l[uv].uv)} != {tuple(exp)}"
+
+
 # --------------------------------------------------------------------------- 4. pack
 
 def pack_object():
@@ -426,6 +507,31 @@ def _check_pack(region, margin_px, size, rotate=True, custom=None, sync=False):
             gap = max(b[0] - a[2], a[0] - b[2], b[1] - a[3], a[1] - b[3])
             assert gap >= m * 0.95 - eps, f"islands {i},{j} gap {gap:.5f} < margin {m:.5f}"
     print(f"  -> {region}: bounds ({bx0:.3f},{by0:.3f})-({bx1:.3f},{by1:.3f}), fill {used:.0%}")
+
+
+@test
+def pack_keeps_copied_overlaps():
+    """Copy then Pack: the stacked copies must stay stacked (and can be split with keep_overlaps off)."""
+    reset()
+    obj, bm, uv, src, tgt = two_part_object(mirror=True)
+    select(obj, bm, list(src) + list(tgt), next(iter(src)))
+    assert bpy.ops.lowpoly_uv.copy_matching() == {'FINISHED'}
+    bm, uv = edit(obj)
+
+    def offsets():
+        bm, uv = edit(obj)
+        comps = uv_core.mesh_components(bm.faces)
+        a, b = [uv_core.uv_bounds([l for f in c for l in f.loops], uv) for c in comps]
+        return max(abs(x - y) for x, y in zip(a, b))
+
+    assert offsets() < 1e-5
+    select(obj, bm, list(bm.faces))
+    assert bpy.ops.lowpoly_uv.pack_region(region='FULL') == {'FINISHED'}
+    assert offsets() < 1e-5, "copied halves were pulled apart"
+    bm, uv = edit(obj)
+    select(obj, bm, list(bm.faces))
+    assert bpy.ops.lowpoly_uv.pack_region(region='FULL', keep_overlaps=False) == {'FINISHED'}
+    assert offsets() > 0.01, "keep_overlaps=False should separate them"
 
 
 @test
@@ -580,6 +686,255 @@ def undo_setup_edit_mode():
     _undo_roundtrip(bpy.ops.lowpoly_uv.setup, snap)
 
 
+# --------------------------------------------------------------------------- match model / fill / density
+
+def character():
+    """Several parts with awkward transforms: rotated, scaled, negative scale, triangles."""
+    reset()
+    bpy.ops.mesh.primitive_ico_sphere_add(subdivisions=2, location=(0, 0, 3), rotation=(0.3, 0.2, 0.5))
+    bpy.context.object.name = "Head"
+    bpy.ops.mesh.primitive_cube_add(location=(0, 0, 1), scale=(0.8, 0.4, 1))
+    bpy.context.object.name = "Torso"
+    bpy.ops.mesh.primitive_cylinder_add(vertices=6, location=(2, 0, 1), scale=(-0.3, -0.3, -1),
+                                        rotation=(0, 0.8, 0))
+    bpy.context.object.name = "Arm"
+    bpy.ops.mesh.primitive_monkey_add(location=(0, 0, -2), rotation=(1.1, 0, 0))
+    bpy.context.object.name = "Monkey"
+    bpy.context.view_layer.update()
+    objs = [bpy.data.objects[n] for n in ("Head", "Torso", "Arm", "Monkey")]
+    pick(*objs)
+    return objs
+
+
+def pick(*objs):
+    bpy.ops.object.select_all(action='DESELECT')
+    for o in objs:
+        o.select_set(True)
+    bpy.context.view_layer.objects.active = objs[0]
+
+
+def uvs_of(obj):
+    return [tuple(uv) for f in atlas.load(obj).faces for uv in f.uv]
+
+
+def assert_clean(objs, size=512):
+    bad = {k: len(v) for k, v in atlas.find_problems([atlas.load(o) for o in objs], size).items() if v}
+    assert not bad, bad
+
+
+def photo_scales(obj):
+    """Scale of every face against its photo; asserts each face is an exact upright copy of it."""
+    out = []
+    for f in atlas.load(obj).faces:
+        assert f.view, "face was not unwrapped"
+        v = (f.view - 1) & 7
+        photo = [atlas.project(p, v) for p in f.co]
+        size = max((p - photo[0]).length for p in photo)
+        k = max((uv - f.uv[0]).length for uv in f.uv) / size
+        for p, uv in zip(photo, f.uv):
+            err = ((p - photo[0]) * k - (uv - f.uv[0])).length
+            assert err < 2e-3 * size * k, f"{obj.name} face {f.index} differs from the photo by {err}"
+        out.append(k)
+    return out
+
+
+@test
+def match_model_is_photo():
+    objs = character()
+    assert bpy.ops.lowpoly_uv.match_model() == {'FINISHED'}
+    assert_clean(objs)
+    scales = [k for o in objs for k in photo_scales(o)]
+    assert max(scales) / min(scales) < 1.005, (min(scales), max(scales))  # one scale for everything
+    assert len({o[atlas_ops.GROUP] for o in objs}) == 1
+
+
+@test
+def match_model_selected_faces_only():
+    objs = character()
+    torso = objs[1]
+    pick(torso)
+    bm, uv = edit(torso)
+    select(torso, bm, [bm.faces[0], bm.faces[1]], bm.faces[0])
+    for f in bm.faces:
+        f.select_set(f.index < 2)
+    assert bpy.ops.lowpoly_uv.match_model() == {'FINISHED'}
+    assert [bool(f.view) for f in atlas.load(torso).faces] == [True, True] + [False] * 4
+    assert_clean([torso])
+
+
+@test
+def match_model_front_bias():
+    """A face seen at 50 degrees joins the front photo only with enough bias."""
+    n = Vector((math.sin(math.radians(50)), -math.cos(math.radians(50)), 0))
+    assert atlas.best_view(n, 0.0) == 2 and atlas.best_view(n, 0.25) == 0
+
+
+@test
+def fill_texture_margins():
+    objs = character()
+    bpy.ops.lowpoly_uv.match_model()
+    for gap, ogap in ((2, 10), (6, 6), (0, 0)):
+        assert bpy.ops.lowpoly_uv.fill_texture(gap=gap, object_gap=ogap) == {'FINISHED'}
+        assert_clean(objs)
+        boxes = []
+        for o in objs:
+            pts = uvs_of(o)
+            b = (min(p[0] for p in pts) * 512, min(p[1] for p in pts) * 512,
+                 max(p[0] for p in pts) * 512, max(p[1] for p in pts) * 512)
+            assert min(b[:2]) > gap - 0.01 and max(b[2:]) < 512 - gap + 0.01, b
+            boxes.append(b)
+        for i, a in enumerate(boxes):  # objects keep to separate blocks, object margin apart
+            for b in boxes[i + 1:]:
+                dist = max(a[0] - b[2], b[0] - a[2], a[1] - b[3], b[1] - a[3])
+                assert dist > max(gap, ogap) - 0.01, (dist, gap, ogap)
+        # the islands of one object keep the face margin: grow each by half of it, none may touch
+        for o in objs:
+            md = atlas.load(o)
+            pieces = [(ids, uv) for ids, uv in atlas.build_pieces(md)]
+            pts = [[(p.x * 512, p.y * 512) for i in ids for p in md.faces[i].uv] for ids, _ in pieces]
+            for i, a in enumerate(pts):
+                for b in pts[i + 1:]:
+                    d = min(max(abs(p[0] - q[0]), abs(p[1] - q[1])) for p in a for q in b)
+                    assert d > gap - 0.02, (o.name, d, gap)
+
+
+@test
+def fill_texture_separates_stacked_and_flipped():
+    reset()
+    bpy.ops.mesh.primitive_cube_add()
+    a = bpy.context.object
+    for loop in a.data.uv_layers.active.data:  # upside down and mirrored
+        loop.uv = (loop.uv.x * -0.3, loop.uv.y * -0.3 * -1)
+    b = a.copy()
+    b.data = a.data.copy()
+    b.location.x = 4
+    bpy.context.collection.objects.link(b)
+    bpy.context.view_layer.update()
+    pick(a, b)
+    assert atlas.find_problems([atlas.load(a), atlas.load(b)])["flipped"]
+    bpy.ops.lowpoly_uv.fill_texture()
+    assert_clean([a, b])
+
+
+@test
+def fill_texture_unwrapped_upright():
+    """Islands from a normal unwrap are turned to stand like the model."""
+    reset()
+    bpy.ops.mesh.primitive_plane_add(rotation=(math.pi / 2, 0, 0))  # faces the front
+    o = bpy.context.object
+    bpy.context.view_layer.update()
+    for angle in (0.7, math.pi / 2, 3.0):
+        c, s = math.cos(angle), math.sin(angle)
+        for l, p in zip(o.data.uv_layers.active.data, ((0, 0), (1, 0), (1, 1), (0, 1))):
+            l.uv = (c * p[0] - s * p[1], s * p[0] + c * p[1])
+        bpy.ops.lowpoly_uv.fill_texture()
+        f = atlas.load(o).faces[0]
+        for p, uv in zip(f.co, f.uv):
+            assert (p.x > 0) == (uv.x > 0.5) and (p.z > 0) == (uv.y > 0.5), (angle, p, uv)
+
+
+@test
+def fill_texture_never_unwrapped():
+    objs = character()
+    for o in objs:
+        while o.data.uv_layers:
+            o.data.uv_layers.remove(o.data.uv_layers[0])
+    assert bpy.ops.lowpoly_uv.fill_texture() == {'FINISHED'}
+    assert_clean(objs)
+
+
+@test
+def fill_texture_errors():
+    character()
+    expect_error(lambda: bpy.ops.lowpoly_uv.fill_texture(size="256", gap=64), "don't fit")
+    bpy.ops.object.select_all(action='DESELECT')
+    bpy.context.view_layer.objects.active = None
+    expect_error(bpy.ops.lowpoly_uv.fill_texture, "Select one or more mesh")
+
+
+@test
+def density_object_slider():
+    objs = character()
+    s = bpy.context.scene.lowpoly_uv
+    bpy.ops.lowpoly_uv.match_model()
+    pick(objs[0])  # only the head is selected; the others must make room
+    s.density = 2.0
+    assert abs(s.density - 2.0) < 1e-6
+    assert_clean(objs)
+    head, rest = photo_scales(objs[0]), [k for o in objs[1:] for k in photo_scales(o)]
+    assert abs(min(head) / max(rest) - 2) < 0.02 and abs(max(head) / min(rest) - 2) < 0.02
+    pick(objs[1])
+    assert s.density == 1.0  # the slider shows the selected object's own value
+
+
+@test
+def density_faces_and_back():
+    objs = character()
+    bpy.ops.lowpoly_uv.match_model()
+    islands = len(atlas.build_pieces(atlas.load(objs[3])))
+    pick(objs[3])
+    bm, uv = edit(objs[3])
+    ids = [f.index for f in bm.faces if f.index % 7 == 0]
+    for f in bm.faces:
+        f.select_set(False)
+    for i in ids:
+        bm.faces[i].select_set(True)
+    ids = [f.index for f in bm.faces if f.select]
+    bpy.ops.lowpoly_uv.set_density(density=1.5)
+    assert_clean(objs)
+    scales = photo_scales(objs[3])
+    lo = min(scales)
+    for i, k in enumerate(scales):
+        assert abs(k / lo - (1.5 if i in ids else 1)) < 0.02, (i, k / lo)
+    bpy.ops.lowpoly_uv.set_density(density=1.0)
+    assert_clean(objs)
+    assert len(atlas.build_pieces(atlas.load(objs[3]))) == islands  # the cut-out faces rejoined
+
+
+@test
+def density_undo_other_objects():
+    """Undo in Edit Mode must also bring back the objects that are not being edited."""
+    objs = character()
+    bpy.ops.lowpoly_uv.match_model()
+    pick(objs[1])
+    edit(objs[1])
+    bpy.ops.mesh.select_all(action='SELECT')
+    bpy.ops.ed.undo_push(message="start")
+    names = [o.name for o in objs]
+    snap = lambda: {n: uvs_of(bpy.data.objects[n]) for n in names}  # noqa: E731
+    same = lambda a, b: all(abs(x - y) < 1e-6 for n in names  # noqa: E731
+                            for p, q in zip(a[n], b[n]) for x, y in zip(p, q))
+    states = [snap()]
+    for value in (2.0, 4.0):
+        bpy.ops.lowpoly_uv.set_density(density=value)
+        bpy.ops.ed.undo_push(message="density")
+        states.append(snap())
+    assert not same(states[0], states[1]) and not same(states[1], states[2])
+    for want in (1, 0):
+        bpy.ops.ed.undo()
+        assert same(snap(), states[want]), f"undo to state {want}"
+        assert_clean([bpy.data.objects[n] for n in names])
+    for want in (1, 2):
+        bpy.ops.ed.redo()
+        assert same(snap(), states[want]), f"redo to state {want}"
+
+
+@test
+def check_finds_problems():
+    objs = character()
+    bpy.ops.lowpoly_uv.match_model()
+    md = atlas.load(objs[1])
+    md.faces[0].uv = [uv.copy() for uv in md.faces[1].uv]
+    for uv in md.faces[2].uv:
+        uv.x += 3
+    md.faces[3].uv = [Vector((0.5, 0.5))] * 4
+    atlas.store(md)
+    bad = atlas.find_problems([atlas.load(o) for o in objs])
+    assert {i for _, i in bad["overlapping"]} >= {0, 1} and len(bad["outside"]) == 1
+    assert len(bad["collapsed"]) == 1
+    assert bpy.ops.lowpoly_uv.check() == {'FINISHED'}
+
+
 # --------------------------------------------------------------------------- panel
 
 @test
@@ -588,6 +943,55 @@ def panel_registered():
     p = bpy.types.LPUV_PT_panel
     assert p.bl_space_type == 'IMAGE_EDITOR' and p.bl_region_type == 'UI'
     assert bpy.context.scene.lowpoly_uv.texture_size == '512'
+
+
+class FakeLayout:
+    """Stands in for UILayout: checks every property, operator, argument and icon the panels use."""
+    ICONS = bpy.types.UILayout.bl_rna.functions["label"].parameters["icon"].enum_items.keys()
+    used = set()
+
+    def _icon(self, kw):
+        assert kw.get("icon", "NONE") in self.ICONS, kw
+
+    def box(self):
+        return self
+
+    def row(self, **kw):
+        return self
+
+    column = row
+
+    def label(self, **kw):
+        self._icon(kw)
+
+    def prop(self, data, name, **kw):
+        assert name in data.bl_rna.properties, name
+        getattr(data, name)
+        self._icon(kw)
+
+    def operator(self, idname, **kw):
+        self._icon(kw)
+        self.used.add(idname)
+        props = getattr(bpy.ops.lowpoly_uv, idname.split(".")[1]).get_rna_type().properties
+
+        class Args:
+            def __setattr__(self, name, value):
+                assert name in props, f"{idname} has no {name}"
+        return Args()
+
+
+@test
+def panels_draw():
+    character()
+    s = bpy.context.scene.lowpoly_uv
+    for region in ('FULL', 'CUSTOM'):
+        s.pack_region = region
+        for name in ("LPUV_PT_panel", "LPUV_PT_panel_3d", "LPUV_PT_manual"):
+            class Stub:
+                layout = FakeLayout()
+            getattr(bpy.types, name).draw(Stub(), bpy.context)
+    s.pack_region = 'FULL'
+    assert len(FakeLayout.used) == 8, FakeLayout.used
 
 
 @test

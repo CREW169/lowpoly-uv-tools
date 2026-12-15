@@ -1,9 +1,9 @@
 schema_version = "1.0.0"
 
 id = "lowpoly_uv_tools"
-version = "0.1.2"
+version = "0.2.0"
 name = "Low Poly UV Tools"
-tagline = "Fast setup, straightening, copying and packing for low-poly UVs"
+tagline = "Photo-style unwrap, texture layout and density for low-poly UVs"
 maintainer = "Low Poly UV Tools contributors"
 type = "add-on"
 

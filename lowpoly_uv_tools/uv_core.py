@@ -391,3 +391,97 @@ def transform_uvs(loops, uv_layer, scale, offset):
     for l in loops:
         uv = l[uv_layer].uv
         l[uv_layer].uv = Vector((uv.x * scale[0] + offset[0], uv.y * scale[1] + offset[1]))
+
+
+def stacked_groups(islands, uv_layer):
+    """Group islands lying on top of each other (e.g. copies made by Copy to Matching).
+
+    Two islands are stacked when they have the same number of faces and their UV
+    bounding boxes overlap by at least half of the smaller box. Islands that merely
+    touch are not stacked. Returns a list of lists of islands.
+    """
+    boxes = [uv_bounds([l for f in isl for l in f.loops], uv_layer) for isl in islands]
+    parent = list(range(len(islands)))
+
+    def root(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    for i in range(len(islands)):
+        for j in range(i + 1, len(islands)):
+            if len(islands[i]) != len(islands[j]):
+                continue
+            a, b = boxes[i], boxes[j]
+            ox = min(a[2], b[2]) - max(a[0], b[0])
+            oy = min(a[3], b[3]) - max(a[1], b[1])
+            if ox <= 0 or oy <= 0:
+                continue
+            smaller = min((a[2] - a[0]) * (a[3] - a[1]), (b[2] - b[0]) * (b[3] - b[1]))
+            if smaller > 0 and ox * oy >= 0.5 * smaller:
+                parent[root(j)] = root(i)
+    groups = {}
+    for i, isl in enumerate(islands):
+        groups.setdefault(root(i), []).append(isl)
+    return list(groups.values())
+
+
+def reference_corners(island, uv_layer):
+    """Three corners of an island with non-collinear UVs, as (face index, corner index), or None."""
+    corners = [(f.index, k, l[uv_layer].uv.copy()) for f in island for k, l in enumerate(f.loops)]
+    p0 = corners[0]
+    p1 = max(corners, key=lambda c: (c[2] - p0[2]).length)
+    d = p1[2] - p0[2]
+    p2 = max(corners, key=lambda c: abs(d.cross(c[2] - p0[2])))
+    if abs(d.cross(p2[2] - p0[2])) < 1e-12:
+        return None
+    return [(c[0], c[1]) for c in (p0, p1, p2)]
+
+
+def affine_from(before, after):
+    """2D affine map taking the three points `before` to `after`: returns f(Vector) -> Vector."""
+    from mathutils import Matrix
+    a = Matrix(((before[1].x - before[0].x, before[2].x - before[0].x),
+                (before[1].y - before[0].y, before[2].y - before[0].y)))
+    b = Matrix(((after[1].x - after[0].x, after[2].x - after[0].x),
+                (after[1].y - after[0].y, after[2].y - after[0].y)))
+    m = b @ a.inverted()
+    p0, q0 = before[0].copy(), after[0].copy()
+    return lambda p: q0 + m @ (p - p0)
+
+
+def self_overlap(faces, uv_layer, res=128):
+    """Fraction (0..1) of the faces' UV area that is covered more than once.
+
+    Rasterises the faces' UV polygons on a res x res grid over their bounding box.
+    """
+    polys = [[l[uv_layer].uv.copy() for l in f.loops] for f in faces]
+    if not polys:
+        return 0.0
+    x0, y0, x1, y1 = uv_bounds([l for f in faces for l in f.loops], uv_layer)
+    sx, sy = (x1 - x0) or 1e-9, (y1 - y0) or 1e-9
+    counts = {}
+    for poly in polys:
+        pts = [((p.x - x0) / sx * res, (p.y - y0) / sy * res) for p in poly]
+        # shrink a hair towards the centre so faces that only share an edge don't count
+        cx, cy = sum(p[0] for p in pts) / len(pts), sum(p[1] for p in pts) / len(pts)
+        pts = [(cx + (px - cx) * 0.98, cy + (py - cy) * 0.98) for px, py in pts]
+        i0, i1 = max(0, int(min(p[0] for p in pts))), min(res - 1, int(max(p[0] for p in pts)))
+        j0, j1 = max(0, int(min(p[1] for p in pts))), min(res - 1, int(max(p[1] for p in pts)))
+        n = len(pts)
+        for j in range(j0, j1 + 1):
+            y = j + 0.5
+            for i in range(i0, i1 + 1):
+                x = i + 0.5
+                inside = False
+                for k in range(n):
+                    ax, ay = pts[k]
+                    bx, by = pts[(k + 1) % n]
+                    if (ay > y) != (by > y) and x < ax + (y - ay) * (bx - ax) / (by - ay):
+                        inside = not inside
+                if inside:
+                    counts[(i, j)] = counts.get((i, j), 0) + 1
+    if not counts:
+        return 0.0
+    return sum(1 for c in counts.values() if c > 1) / len(counts)

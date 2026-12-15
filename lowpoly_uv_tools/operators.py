@@ -172,6 +172,7 @@ class LPUV_OT_straighten_follow(bpy.types.Operator):
             core.set_uv_selection(bm, island, sync)
             bm.faces.active = active
             bmesh.update_edit_mesh(obj.data)
+            island_ids = {f.index for f in island}
         except UVToolError as ex:
             self.report({'ERROR'}, str(ex))
             return {'CANCELLED'}
@@ -183,8 +184,18 @@ class LPUV_OT_straighten_follow(bpy.types.Operator):
                 self.report({'ERROR'}, "Follow Active Quads failed on this island")
                 return {'CANCELLED'}
         msg = f"Straightened active quad; island of {len(island)} face(s)"
+        warnings = []
         if non_quads:
-            self.report({'WARNING'}, msg + f"; {non_quads} non-quad face(s) were not unfolded")
+            warnings.append(f"{non_quads} non-quad face(s) were not unfolded: seam them off first")
+        if len(island) > 1:
+            bm = bmesh.from_edit_mesh(obj.data)
+            uv = bm.loops.layers.uv.active
+            quads = [f for f in bm.faces if f.index in island_ids and len(f.verts) == 4]
+            if core.self_overlap(quads, uv) > 0.01:
+                warnings.append("the result overlaps itself: add a seam where the island branches, "
+                                "then straighten each part")
+        if warnings:
+            self.report({'WARNING'}, msg + "; " + "; ".join(warnings))
         else:
             self.report({'INFO'}, msg)
         return {'FINISHED'}
@@ -220,12 +231,16 @@ to every other selected face group with the same topology"""
             active = _active_face(bm, sync)
             selected = set(core.uv_selected_faces(bm, sync)) | {active}
             groups = core.mesh_components(selected)
+            if len(groups) == 1:
+                # One connected part (e.g. a head with a seam down the middle):
+                # its UV islands are the groups instead.
+                groups = core.uv_islands(selected, uv, selected)
             source = next(g for g in groups if active in g)
             targets = [g for g in groups if g is not source]
             if not targets:
                 raise UVToolError(
                     "Only one face group selected: select the source group (with the active face) "
-                    "and at least one separate target group")
+                    "and at least one separate target group (a separate part, or an island cut off by a seam)")
             src_loops = [l for f in source for l in f.loops]
             x0, _, x1, _ = core.uv_bounds(src_loops, uv)
             pivot = (x0 + x1) / 2
@@ -266,6 +281,8 @@ class LPUV_OT_pack_region(bpy.types.Operator):
     size: EnumProperty(name="Texture Size", items=TEXTURE_SIZES, default="512",
                        description="Used to convert the pixel margin to UV units")
     rotate: BoolProperty(name="Rotate", description="Allow 90° rotations (square regions only)", default=True)
+    keep_overlaps: BoolProperty(name="Keep Overlaps", description="Islands stacked on top of each other "
+                                "(e.g. by Copy to Matching) are packed as one and stay stacked", default=True)
     shape: EnumProperty(name="Shape", items=PACK_SHAPES, default='AABB')
 
     @classmethod
@@ -296,8 +313,13 @@ class LPUV_OT_pack_region(bpy.types.Operator):
             if not selected:
                 raise UVToolError("No UV islands selected")
             allowed = core.visible_faces(bm, sync)
-            faces = set().union(*core.uv_islands(selected, uv, allowed))
-            core.set_uv_selection(bm, faces, sync)
+            islands = core.uv_islands(selected, uv, allowed)
+            faces = set().union(*islands)
+            # Stacked copies: only the first island of each stack is packed; the others
+            # then get the same move, so they stay on top of it.
+            stacks = core.stacked_groups(islands, uv) if self.keep_overlaps else [[i] for i in islands]
+            leaders = set().union(*(s[0] for s in stacks))
+            core.set_uv_selection(bm, leaders, sync)
             loops = [l for f in faces for l in f.loops]
 
             # Pre-stretch so packing into the unit square == packing into a w x h region.
@@ -305,6 +327,15 @@ class LPUV_OT_pack_region(bpy.types.Operator):
             bx0, by0, bx1, by1 = core.uv_bounds(loops, uv)
             tx, ty = math.floor((bx0 + bx1) / 2), math.floor((by0 + by1) / 2)
             core.transform_uvs(loops, uv, (1, 1), (-tx, -ty))
+            followers = []  # (reference corners of the leader, their UVs now, follower face ids)
+            for stack in stacks:
+                if len(stack) > 1:
+                    ref = core.reference_corners(stack[0], uv)
+                    if ref is None:
+                        continue
+                    bm.faces.ensure_lookup_table()
+                    before = [bm.faces[fi].loops[k][uv].uv.copy() for fi, k in ref]
+                    followers.append((ref, before, [f.index for isl in stack[1:] for f in isl]))
             bmesh.update_edit_mesh(obj.data)
             face_ids = [f.index for f in faces]
         except UVToolError as ex:
@@ -330,9 +361,16 @@ class LPUV_OT_pack_region(bpy.types.Operator):
         if 'FINISHED' not in result:
             self.report({'ERROR'}, "Blender's Pack Islands failed")
             return {'CANCELLED'}
+        for ref, before, follower_ids in followers:
+            after = [bm.faces[fi].loops[k][uv].uv.copy() for fi, k in ref]
+            move = core.affine_from(before, after)
+            for fi in follower_ids:
+                for l in bm.faces[fi].loops:
+                    l[uv].uv = move(l[uv].uv)
         bx0, by0, bx1, by1 = core.uv_bounds(loops, uv)
         tx, ty = math.floor((bx0 + bx1) / 2), math.floor((by0 + by1) / 2)
         core.transform_uvs(loops, uv, (w, h), (x0 - tx * w, y0 - ty * h))
+        core.set_uv_selection(bm, {bm.faces[i] for i in face_ids}, sync)
         bmesh.update_edit_mesh(obj.data)
 
         msg = f"Packed {len(faces)} face(s) into {self.region.replace('_', ' ').title()}"
