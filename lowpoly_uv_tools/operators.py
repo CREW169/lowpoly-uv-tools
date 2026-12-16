@@ -84,8 +84,9 @@ class LPUV_OT_setup(bpy.types.Operator):
         if was_edit:
             bpy.ops.object.mode_set(mode='OBJECT')
         try:
-            image = self._image(f"{active.name}_ColorGrid", size)
-            mat = self._material(f"{active.name}_UV", image)
+            kept = []  # names of images that were replaced but kept
+            image = self._image(f"{active.name}_ColorGrid", size, kept)
+            mat = self._material(f"{active.name}_UV", image, kept)
             replaced = []
             for obj in objects:
                 if not obj.data.uv_layers:
@@ -98,6 +99,7 @@ class LPUV_OT_setup(bpy.types.Operator):
                 else:
                     if mats[0] is not None:
                         replaced.append(f"{obj.name}: {mats[0].name}")
+                        mats[0].use_fake_user = True  # don't let Blender drop it on save
                     mats[0] = mat
         finally:
             if was_edit:
@@ -109,25 +111,42 @@ class LPUV_OT_setup(bpy.types.Operator):
         msg = f"'{mat.name}' with {size}px color grid on {len(objects)} object(s)"
         if replaced:
             msg += "; replaced slot 1 material on " + ", ".join(replaced)
-        self.report({'INFO'}, msg)
+        if kept:
+            msg += "; your previous texture is kept in this file as " + ", ".join(f"'{n}'" for n in kept)
+        self.report({'WARNING'} if kept else {'INFO'}, msg)
         return {'FINISHED'}
 
     @staticmethod
-    def _image(name, size):
+    def _is_plain_grid(img):
+        """True for an untouched generated image: nothing is lost by regenerating it."""
+        return img.source == 'GENERATED' and not img.is_dirty and img.packed_file is None
+
+    @staticmethod
+    def _keep(img, kept):
+        """Make sure a replaced image survives, including paint that was never saved."""
+        img.use_fake_user = True
+        if img.is_dirty:
+            img.pack()  # stores the painted pixels inside the .blend
+        if img.name not in kept:
+            kept.append(img.name)
+
+    @classmethod
+    def _image(cls, name, size, kept):
         img = bpy.data.images.get(name)
-        if img is not None and img.source == 'GENERATED':
+        if img is not None and cls._is_plain_grid(img):
             img.generated_width = size
             img.generated_height = size
             img.generated_type = 'COLOR_GRID'
             return img
         if img is not None:
             img.name = name + "_old"  # a painted/loaded image: keep it, never overwrite
+            cls._keep(img, kept)
         img = bpy.data.images.new(name, size, size, alpha=False)
         img.generated_type = 'COLOR_GRID'
         return img
 
-    @staticmethod
-    def _material(name, image):
+    @classmethod
+    def _material(cls, name, image, kept):
         mat = bpy.data.materials.get(name) or bpy.data.materials.new(name)
         if hasattr(mat, "use_nodes") and not mat.use_nodes:
             mat.use_nodes = True
@@ -142,6 +161,8 @@ class LPUV_OT_setup(bpy.types.Operator):
         if tex is None:
             tex = nt.nodes.new("ShaderNodeTexImage")
             tex.location = (bsdf.location.x - 320, bsdf.location.y)
+        if tex.image is not None and tex.image != image and not cls._is_plain_grid(tex.image):
+            cls._keep(tex.image, kept)
         tex.image = image
         tex.interpolation = 'Closest'  # crisp pixels for low-poly texturing
         nt.links.new(tex.outputs["Color"], bsdf.inputs["Base Color"])

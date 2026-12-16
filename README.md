@@ -2,14 +2,26 @@
 
 A sidebar (**N panel > Low Poly UV**, in the UV Editor and the 3D View) for texturing low-poly characters.
 
-## Workflow
+## One click
+**One Click: Layout + Picture** does the whole workflow below at once for the selected objects (or all visible
+meshes if fewer than two are selected): Match Model, extra **Head Detail** (2x by default), the **Body**
+arrangement, object colors, and the picture. It starts over, so earlier UVs and densities are replaced.
+
+- **Show Groups** colors every object's faces in the UV Editor, with a frame and its name. **Object / View** switches
+  between one color per object and one per photo direction. While painting only the frames and names are shown.
+- **Color Model by Object** shows the same colors in the Solid 3D View; the X goes back to material colors.
+- **Update Picture** redraws the picture after later changes. Next to the .blend it saves `<file>_UV_Picture.png`
+  (texture by object, texture by view, front, back) and `<file>_UV_Color_Map.png` (the first square, exactly the size
+  of the texture). Files you painted on are never overwritten; a numbered one is made instead.
+
+## Workflow, step by step
 Select all parts of the character in Object Mode, then:
 
 | Step | Button | What it does |
 |---|---|---|
-| 1 | **Setup Material & Grid** | One shared material and color-grid texture (256 to 2048 px, Closest filtering) for the selected objects. Replaces slot 1 if taken, adds a UV map if missing. |
+| 1 | **Setup Material & Grid** | One shared material and color-grid texture (256 to 2048 px, Closest filtering) for the selected objects. Replaces slot 1 if taken, adds a UV map if missing. A painted texture is never erased: it is kept in the .blend under its name or as `<Object>_ColorGrid_old`. |
 | 2 | **Match Model** | Unwraps like photos taken straight from the front, back, left, right, top and bottom (world axes, front = -Y). Each face keeps the shape and rotation seen in that view, at one common scale. Then lays out the texture (step 3). In Edit Mode only the selected faces are unwrapped again. **Prefer Front/Back** moves more slanted faces into the front and back photos; **Cut at My Seams** also splits at your seams. |
-| 3 | **Fill Texture** | Lays out the existing islands of all objects without overlaps, as large as fits, all at the same scale. Each object stays together in its own block. **Face Margin** separates islands, **Object Margin** separates objects. **Upright** turns and un-mirrors islands to stand like the model. Works with your own unwraps too. |
+| 3 | **Fill Texture** | Lays out the existing islands of all objects without overlaps, as large as fits, all at the same scale. Each object stays together in its own block. **Face Margin** separates islands, **Object Margin** separates objects. **Arrange: Body** keeps the head in a column on the left and every body part in a fixed place, recognized by object name (head/face/hair, feet/shoe, leg, hand, thigh/hip, chest/torso, arm, neck); **Tightest** ignores names. **Upright** turns and un-mirrors islands to stand like the model. Works with your own unwraps too. |
 | 4 | **Density** | Slider (or 0.5x to 2x buttons) for the selected objects, or the selected faces in Edit Mode. 2x = twice the pixels in each direction. The texture is laid out again, so everything else shrinks a little. |
 | | **Check UVs** | Reports overlapping, mirrored, collapsed and out-of-texture faces; selects them in Edit Mode. |
 

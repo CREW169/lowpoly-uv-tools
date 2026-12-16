@@ -1,7 +1,7 @@
 schema_version = "1.0.0"
 
 id = "lowpoly_uv_tools"
-version = "0.2.0"
+version = "0.3.0"
 name = "Low Poly UV Tools"
 tagline = "Photo-style unwrap, texture layout and density for low-poly UVs"
 maintainer = "Low Poly UV Tools contributors"
@@ -11,3 +11,6 @@ blender_version_min = "5.0.0"
 
 license = ["SPDX:GPL-3.0-or-later"]
 tags = ["UV", "Modeling"]
+
+[permissions]
+files = "Save the layout picture as PNG next to the .blend file"

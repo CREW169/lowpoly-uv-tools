@@ -20,6 +20,11 @@ SCOPES = [
                                "so nothing in the texture can overlap"),
     ('SELECTED', "Selected Only", "Only the selected objects; they start a texture of their own"),
 ]
+ARRANGE = [
+    ('BODY', "Body", "Head in a column on the left, then feet, legs, hands, hips, chest, arms and neck, each in "
+                     "a fixed place. Parts are recognized by object name; otherwise Tightest is used"),
+    ('TIGHT', "Tightest", "Put the objects wherever they fit best"),
+]
 
 
 # ---------------------------------------------------------------------------
@@ -221,9 +226,11 @@ class _LayoutProps:
     object_gap: IntProperty(name="Object Margin (px)", default=8, min=0, max=128,
                             description="Gap between different objects (never less than Face Margin)")
     scope: EnumProperty(name="Lay Out", items=SCOPES, default='GROUP')
+    arrange: EnumProperty(name="Arrange", items=ARRANGE, default='BODY')
 
     def layout_options(self):
-        return {"size": int(self.size), "gap": self.gap, "object_gap": self.object_gap}
+        return {"size": int(self.size), "gap": self.gap, "object_gap": self.object_gap,
+                "arrange": self.arrange}
 
 
 class LPUV_OT_match_model(_MeshPoll, _LayoutProps, bpy.types.Operator):

@@ -9,6 +9,7 @@ Pipeline:  load -> project_views (optional) -> layout -> store
 
 import math
 import random
+import re
 from collections import deque
 
 import bmesh
@@ -543,9 +544,9 @@ def _blocks(shapes, s, gap, limit, thorough):
     high, wide = [int(p[1].max()) for p in prof], [len(p[0]) for p in prof]
     orders = [sorted(range(len(prof)), key=key) for key in (
         lambda i: (-high[i] * 4 - wide[i], i), lambda i: (-high[i] * wide[i], i), lambda i: (-wide[i], i))]
-    aspects = (0.15, 0.22, 0.3, 0.4, 0.52, 0.66, 0.82, 1.0, 1.25, 1.55, 2.0, 2.7, 3.6, 5.0)
+    aspects = [0.14 * 1.2 ** k for k in range(21)]  # width to height, 0.14 to 5.4
     if not thorough:
-        orders, aspects = orders[:1], aspects[1::2]
+        orders, aspects = orders[:1], aspects[1::3]
     area = sum(int((p[1] - p[0] + gap).sum()) for p in prof)
     widest = max(len(p[0]) for p in prof)
     found = {}
@@ -560,11 +561,7 @@ def _blocks(shapes, s, gap, limit, thorough):
                 for i, p in zip(order, r[0]):
                     pos[i] = p
                 found[w] = (r[1], r[2], pos)
-    best = []  # drop arrangements that are no smaller than another one on both sides
-    for b in sorted(found.values(), key=lambda b: (b[0], b[1])):
-        if not best or b[1] < best[-1][1]:
-            best.append(b)
-    return best
+    return _pareto(found.values())  # drop arrangements that another one beats on both sides
 
 
 def _fit_rects(options, order, size, rule):
@@ -604,7 +601,100 @@ def _fit_rects(options, order, size, rule):
     return out
 
 
-def _try_layout(objects, s, size, gap, object_gap, thorough):
+# "Body" arrangement: which part of the character goes where, from the objects' names.
+# The first match wins, so "forearm" is an arm and "hand_armor" a hand.
+BODY_PARTS = (
+    ("head", r"head|face|fece|hair|skull"),
+    ("hands", r"hand|glove|finger|fist"),
+    ("feet", r"feet|foot|shoe|boot|toe"),
+    ("hips", r"thigh|hip|pelvis|skirt|shorts|pants|waist"),
+    ("legs", r"leg|shin|calf|knee"),
+    ("arms", r"arm|sleeve|elbow"),
+    ("neck", r"neck|collar|scarf"),
+    ("chest", r"chest|torso|body|breast|spine|shirt|jacket"),
+)
+# "|" = side by side, "-" = on top of each other (first one at the top).
+BODY_TREE = ("|", "head", ("-",
+             ("|", "feet", ("-", ("|", "legs", "hands"), "hips", "chest", "other")),
+             ("|", "arms", "neck")))
+
+
+def body_part(name):
+    return next((part for part, words in BODY_PARTS if re.search(words, name, re.IGNORECASE)), "other")
+
+
+def body_arrangement(names):
+    """BODY_TREE filled in with object numbers, or None if the names don't describe a body."""
+    parts = {}
+    for k, name in enumerate(names):
+        parts.setdefault(body_part(name), []).append(k)
+    if "head" not in parts or len(parts) < 3 or any(len(v) > 3 for v in parts.values()):
+        return None
+
+    def fill(node):
+        if isinstance(node, str):
+            found = parts.get(node, [])
+            # several objects for one part: try them both side by side and stacked
+            return None if not found else found[0] if len(found) == 1 else ("?", *found)
+        kids = [c for c in map(fill, node[1:]) if c is not None]
+        return None if not kids else kids[0] if len(kids) == 1 else (node[0], *kids)
+    return fill(BODY_TREE)
+
+
+def _pareto(shapes):
+    best = []
+    for b in sorted(shapes, key=lambda b: (b[0], b[1])):
+        if not best or b[1] < best[-1][1]:
+            best.append(b)
+    return best
+
+
+def _tree_shapes(node, options, room):
+    """All useful (width, height, how) of an arrangement."""
+    if isinstance(node, int):
+        return _pareto((w, h, o) for o, (w, h, _) in enumerate(options[node]))
+    kinds = "|-" if node[0] == "?" else node[0]
+    out = []
+    for kind in kinds:
+        acc = [(0, 0, ())]
+        for child in node[1:]:
+            shapes = _tree_shapes(child, options, room)
+            acc = _pareto((w, h, how + (c,)) for aw, ah, how in acc for c in shapes
+                          for w, h in [(aw + c[0], max(ah, c[1])) if kind == "|"
+                                       else (max(aw, c[0]), ah + c[1])] if w <= room and h <= room)
+        out += [(w, h, (kind, how)) for w, h, how in acc]
+    return _pareto(out)
+
+
+def _tree_place(node, shape, x, y, w, h, bottom, out):
+    """Put a shape into the box x, y, w, h. Spare room is spread evenly between the parts."""
+    if isinstance(node, int):
+        out[node] = (shape[2], x, y if bottom else y + h - shape[1])
+        return
+    kind, shapes = shape[2]
+    spare = (w - shape[0]) if kind == "|" else (h - shape[1])
+    steps = len(shapes) - 1
+    top = y + h
+    for k, (child, c) in enumerate(zip(node[1:], shapes)):
+        extra = spare * (k + 1) // steps - spare * k // steps if k < steps else 0
+        if kind == "|":
+            _tree_place(child, c, x, y, c[0], h, bottom, out)
+            x += c[0] + extra
+        else:
+            _tree_place(child, c, x, top - c[1], w, c[1], bottom or k == steps, out)
+            top -= c[1] + extra
+
+
+def _fit_tree(tree, options, room):
+    shapes = [c for c in _tree_shapes(tree, options, room) if c[0] <= room and c[1] <= room]
+    if not shapes:
+        return None
+    out = {}
+    _tree_place(tree, min(shapes, key=lambda c: c[0]), 0, 0, room, room, False, out)
+    return out
+
+
+def _try_layout(objects, s, size, gap, object_gap, thorough, tree=None):
     inner = size - 2 * gap
     options = []
     for shapes in objects:
@@ -615,6 +705,9 @@ def _try_layout(objects, s, size, gap, object_gap, thorough):
     room = inner + object_gap
     if sum(min(w * h for w, h, _ in o) for o in options) > room * room:
         return None
+    if tree is not None:
+        fit = _fit_tree(tree, options, room)
+        return fit and [(x + gap, y + gap, options[k][o][2]) for k, (o, x, y) in sorted(fit.items())]
     n = range(len(options))
     keys = [lambda k: -min(w * h for w, h, _ in options[k]),
             lambda k: -min(max(w, h) for w, h, _ in options[k]),
@@ -635,12 +728,13 @@ def _try_layout(objects, s, size, gap, object_gap, thorough):
     return None
 
 
-def layout(meshes, size=512, gap=4, object_gap=8, orient=True, thorough=True):
+def layout(meshes, size=512, gap=4, object_gap=8, orient=True, thorough=True, arrange='TIGHT'):
     """Lay out all islands of all meshes in the 0-1 square, at one common scale, upright.
 
     Every object's islands stay together in a block. `gap` pixels separate islands (and the
     texture border), `object_gap` pixels separate objects. thorough=False is ~4x faster
-    and slightly looser (for the live slider). Returns a dict of statistics.
+    and slightly looser (for the live slider). arrange='BODY' puts the
+    head left and the body parts in fixed places, if the object names allow it. Returns a dict of statistics.
     """
     object_gap = max(gap, object_gap)
     if 2 * gap >= size:
@@ -652,11 +746,12 @@ def layout(meshes, size=512, gap=4, object_gap=8, orient=True, thorough=True):
     area = sum(sum(abs(_poly_area(sh.uv[i])) for i in sh.ids) for shapes in objects for sh in shapes)
     if area < 1e-12:
         raise UVToolError("The selected faces have no area to unwrap")
+    tree = body_arrangement([md.obj.name for md in meshes]) if arrange == 'BODY' else None
     # Search for the largest scale (pixels per world unit) that fits.
     high = size / math.sqrt(area)
     low, best, probe = 0.0, None, high * 0.6
     for _ in range(24):
-        fit = _try_layout(objects, probe, size, gap, object_gap, thorough)
+        fit = _try_layout(objects, probe, size, gap, object_gap, thorough, tree)
         if fit:
             low, best = probe, (probe, fit)
         else:
@@ -673,7 +768,7 @@ def layout(meshes, size=512, gap=4, object_gap=8, orient=True, thorough=True):
                 sh.md.faces[i].uv = [Vector((((p.x - sh.x0) * s + bx + px) / size,
                                              ((p.y - sh.y0) * s + by + py) / size)) for p in sh.uv[i]]
     return {"islands": sum(len(o) for o in objects), "objects": len(objects),
-            "pixels_per_unit": s, "used": area * s * s / (size * size)}
+            "pixels_per_unit": s, "body": tree is not None, "used": area * s * s / (size * size)}
 
 
 def _poly_area(p):

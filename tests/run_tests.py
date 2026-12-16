@@ -15,7 +15,7 @@ from mathutils import Vector
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 import lowpoly_uv_tools  # noqa: E402
-from lowpoly_uv_tools import atlas, atlas_ops, uv_core  # noqa: E402
+from lowpoly_uv_tools import atlas, atlas_ops, overlay, picture, picture_ops, uv_core  # noqa: E402
 
 lowpoly_uv_tools.register()
 
@@ -686,6 +686,56 @@ def undo_setup_edit_mode():
     _undo_roundtrip(bpy.ops.lowpoly_uv.setup, snap)
 
 
+def _paint(img):
+    """Cover an image in one odd colour, like a brush would: unsaved changes in memory."""
+    img.pixels.foreach_set([0.25, 0.5, 0.75, 1.0] * (img.size[0] * img.size[1]))
+    img.update()
+    assert img.is_dirty
+
+
+def _painted_images():
+    return [i for i in bpy.data.images if i.size[0] and
+            all(abs(a - b) < 0.01 for a, b in zip(i.pixels[:3], (0.25, 0.5, 0.75)))]
+
+
+@test
+def setup_keeps_unsaved_paint():
+    import tempfile
+    reset()
+    bpy.ops.mesh.primitive_cube_add()
+    tex = lambda: next(n for n in bpy.data.materials["Cube_UV"].node_tree.nodes  # noqa: E731
+                       if n.type == 'TEX_IMAGE')
+    bpy.ops.lowpoly_uv.setup()
+    _paint(tex().image)
+    bpy.ops.lowpoly_uv.setup(size="1024")  # twice, with paint each time
+    assert len(_painted_images()) == 1, "paint on the grid was erased"
+    assert tuple(tex().image.size) == (1024, 1024) and tex().image not in _painted_images()
+    _paint(tex().image)
+    bpy.ops.lowpoly_uv.setup()
+    # an image of the user's own, put in the same texture node
+    mine = bpy.data.images.new("MyFace", 64, 64)
+    _paint(mine)
+    tex().image = mine
+    bpy.ops.lowpoly_uv.setup()
+    assert len(_painted_images()) == 3
+    # the backups must also survive saving and reopening the .blend
+    path = os.path.join(tempfile.mkdtemp(), "t.blend")
+    bpy.ops.wm.save_as_mainfile(filepath=path)
+    bpy.ops.wm.open_mainfile(filepath=path)
+    assert len(_painted_images()) == 3, [i.name for i in bpy.data.images]
+    assert "MyFace" in [i.name for i in _painted_images()]
+
+
+@test
+def setup_untouched_grid_is_reused():
+    reset()
+    bpy.ops.mesh.primitive_cube_add()
+    for size in ("512", "256", "1024"):
+        bpy.ops.lowpoly_uv.setup(size=size)
+        assert [i.name for i in bpy.data.images] == ["Cube_ColorGrid"]
+        assert bpy.data.images[0].size[0] == int(size)
+
+
 # --------------------------------------------------------------------------- match model / fill / density
 
 def character():
@@ -935,6 +985,130 @@ def check_finds_problems():
     assert bpy.ops.lowpoly_uv.check() == {'FINISHED'}
 
 
+# --------------------------------------------------------------------------- one click / groups / picture
+
+BODY = {"Feet": (0, 0, 0.1), "Leg": (0, 0, 0.6), "thighs": (0, 0, 1.1), "chest.001": (0, 0, 1.6),
+        "arm": (1, 0, 1.6), "hand": (2, 0, 1.6), "neck": (0, 0, 2), "fece": (0, 0, 2.5)}
+
+
+def body():
+    reset()
+    for name, at in BODY.items():
+        bpy.ops.mesh.primitive_cube_add(location=at, scale=(0.3, 0.2, 0.2))
+        bpy.context.object.name = name
+    bpy.context.view_layer.update()
+    return [bpy.data.objects[n] for n in BODY]
+
+
+def uv_box(obj):
+    pts = uvs_of(obj)
+    return (min(p[0] for p in pts), min(p[1] for p in pts), max(p[0] for p in pts), max(p[1] for p in pts))
+
+
+@test
+def one_click_body_layout():
+    objs = body()
+    bpy.ops.object.select_all(action='DESELECT')  # nothing selected: takes all visible meshes
+    assert bpy.ops.lowpoly_uv.one_click() == {'FINISHED'}
+    assert_clean(objs)
+    b = {o.name: uv_box(o) for o in objs}
+    assert b["fece"][0] < 0.02 and all(b[n][0] > b["fece"][2] for n in BODY if n != "fece")
+    assert b["Feet"][2] < min(b[n][0] for n in ("Leg", "hand", "thighs", "chest.001"))
+    assert b["Leg"][2] < b["hand"][0] and b["arm"][2] < b["neck"][0]
+    assert b["Leg"][1] > b["thighs"][3] and b["thighs"][1] > b["chest.001"][3] > b["arm"][3]
+    head = photo_scales(bpy.data.objects["fece"])[0]
+    assert abs(head / photo_scales(bpy.data.objects["arm"])[0] - 2) < 0.02
+    assert len({o.data.materials[0] for o in objs}) == 1  # one shared texture
+    # the arrangement stays when the slider is used afterwards
+    pick(bpy.data.objects["hand"])
+    bpy.context.scene.lowpoly_uv.density = 1.5
+    assert_clean(objs)
+    assert uv_box(objs[0])[0] > uv_box(bpy.data.objects["fece"])[2]
+
+
+@test
+def one_click_repeatable_and_unknown_names():
+    objs = body()
+    bpy.ops.lowpoly_uv.one_click()
+    first = [uvs_of(o) for o in objs]
+    bpy.ops.lowpoly_uv.one_click()
+    assert all(abs(a - b) < 1e-5 for u, o in zip(first, objs) for p, q in zip(u, uvs_of(o)) for a, b in zip(p, q))
+    for i, o in enumerate(objs):
+        o.name = f"Cube{i}"
+    assert bpy.ops.lowpoly_uv.one_click() == {'FINISHED'}
+    assert_clean(objs)
+
+
+@test
+def one_click_keeps_existing_materials():
+    objs = body()
+    mine = bpy.data.materials.new("Mine")
+    objs[0].data.materials.append(mine)
+    bpy.ops.lowpoly_uv.one_click()
+    assert objs[0].data.materials[0] == mine and objs[1].data.materials[0].name == "fece_UV"
+
+
+@test
+def body_parts_by_name():
+    for name, part in (("fece", "head"), ("Head.001", "head"), ("chest.001", "chest"), ("hand_L", "hands"),
+                       ("Forearm", "arms"), ("thighs", "hips"), ("Leg", "legs"), ("Boots", "feet"),
+                       ("Neck", "neck"), ("Sword", "other")):
+        assert atlas.body_part(name) == part, (name, atlas.body_part(name))
+
+
+@test
+def groups_overlay_data():
+    body()
+    bpy.ops.lowpoly_uv.one_click()
+    assert bpy.context.scene.lowpoly_uv.show_groups
+    found = overlay.groups(bpy.context, False)
+    assert [g["name"] for g in found] == list(BODY)
+    assert len({g["color"] for g in found}) == 8 and all(list(g["tris"]) == [g["color"]] for g in found)
+    for g in found:  # the model gets the same colors
+        assert all(abs(a - b) < 1e-5 for a, b in zip(bpy.data.objects[g["name"]].color, g["color"]))
+    assert len({c for g in overlay.groups(bpy.context, True) for c in g["tris"]}) == 6  # one per view
+
+
+@test
+def picture_matches_layout():
+    import tempfile
+    objs = body()
+    folder = tempfile.mkdtemp()
+    bpy.ops.wm.save_as_mainfile(filepath=os.path.join(folder, "char.blend"))
+    for size in ("256", "512", "1024"):
+        bpy.ops.lowpoly_uv.one_click(size=size)
+        n = int(size)
+        assert tuple(bpy.data.images["UV Color Map"].size) == (n, n)
+        px = picture.texture_map([atlas.load(o) for o in objs], n)
+        for k, o in enumerate(objs):
+            for f in atlas.load(o).faces:
+                c = sum(f.uv, Vector((0, 0))) / len(f.uv)
+                want = [1 + (v - 1) * picture.OBJECT_ALPHA for v in picture.object_color(k)]
+                got = px[int(c.y * n), int(c.x * n)]
+                assert max(abs(a - b) for a, b in zip(got, want)) < 0.02, (o.name, got, want)
+    files = {"char.blend", "char_UV_Picture.png", "char_UV_Color_Map.png"}
+    assert {f for f in os.listdir(folder) if not f.endswith("1")} == files
+    # painting on the color map and saving it: the next picture must not overwrite it
+    img = bpy.data.images["UV Color Map"]
+    _paint(img)
+    img.save()
+    bpy.ops.lowpoly_uv.picture(size="1024")
+    assert os.path.exists(os.path.join(folder, "char_UV_Color_Map_2.png"))
+    again = bpy.data.images.load(os.path.join(folder, "char_UV_Color_Map.png"))
+    assert abs(again.pixels[0] - 0.25) < 0.01, "painted file was overwritten"
+    _paint(bpy.data.images["UV Color Map"])  # painted, not saved
+    bpy.ops.lowpoly_uv.picture(size="1024")
+    assert len(_painted_images()) >= 2
+
+
+@test
+def picture_needs_layout():
+    reset()
+    bpy.ops.mesh.primitive_cube_add()
+    expect_error(bpy.ops.lowpoly_uv.picture, "No layout yet")
+    expect_error(bpy.ops.lowpoly_uv.color_model, "No layout yet")
+
+
 # --------------------------------------------------------------------------- panel
 
 @test
@@ -984,6 +1158,7 @@ class FakeLayout:
 def panels_draw():
     character()
     s = bpy.context.scene.lowpoly_uv
+    s.show_groups = True
     for region in ('FULL', 'CUSTOM'):
         s.pack_region = region
         for name in ("LPUV_PT_panel", "LPUV_PT_panel_3d", "LPUV_PT_manual"):
@@ -991,7 +1166,7 @@ def panels_draw():
                 layout = FakeLayout()
             getattr(bpy.types, name).draw(Stub(), bpy.context)
     s.pack_region = 'FULL'
-    assert len(FakeLayout.used) == 8, FakeLayout.used
+    assert len(FakeLayout.used) == 11, FakeLayout.used
 
 
 @test

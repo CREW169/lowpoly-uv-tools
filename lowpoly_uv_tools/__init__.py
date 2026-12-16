@@ -11,12 +11,15 @@ if "bpy" in locals():
     importlib.reload(operators)  # noqa: F821
     importlib.reload(atlas)  # noqa: F821
     importlib.reload(atlas_ops)  # noqa: F821
+    importlib.reload(picture)  # noqa: F821
+    importlib.reload(overlay)  # noqa: F821
+    importlib.reload(picture_ops)  # noqa: F821
 
 import bpy
 from bpy.props import (BoolProperty, EnumProperty, FloatProperty, FloatVectorProperty, IntProperty,
                        PointerProperty)
 
-from . import atlas, atlas_ops, operators, uv_core  # noqa: F401
+from . import atlas, atlas_ops, operators, overlay, picture, picture_ops, uv_core  # noqa: F401
 from .operators import FOLLOW_MODES, PACK_SHAPES, REGION_ITEMS, TEXTURE_SIZES
 
 
@@ -28,7 +31,7 @@ def _set_density(self, value):
     try:
         atlas_ops.apply_density(bpy.context, value, {
             "size": int(self.texture_size), "gap": self.face_gap, "object_gap": self.object_gap,
-            "thorough": False})
+            "thorough": False, "arrange": self.arrange})
     except uv_core.UVToolError as ex:
         print("Low Poly UV:", ex)  # a slider can't show an error; the buttons do
 
@@ -41,6 +44,17 @@ class LPUV_Settings(bpy.types.PropertyGroup):
     object_gap: IntProperty(name="Object Margin", default=8, min=0, max=128, subtype='PIXEL',
                             description="Gap between different objects (never less than Face Margin)")
     scope: EnumProperty(name="Lay Out", items=atlas_ops.SCOPES, default='GROUP')
+    arrange: EnumProperty(name="Arrange", items=atlas_ops.ARRANGE, default='BODY')
+    head_density: FloatProperty(name="Head Detail", default=2.0, min=0.1, max=8.0, soft_min=0.5, soft_max=4.0,
+                                description="Density the One Click button gives the head")
+    show_groups: BoolProperty(name="Show Groups", default=False, update=overlay.redraw,
+                              description="Show every object's faces in its own color, with a frame and its "
+                                          "name, in the UV Editor (while painting: only frames and names)")
+    color_by: EnumProperty(name="Color By", default='OBJECT', update=overlay.redraw, items=[
+        ('OBJECT', "Object", "One color per object"),
+        ('VIEW', "View", "Front red, back blue, right green, left yellow, top cyan, bottom purple")])
+    group_opacity: FloatProperty(name="Opacity", default=0.9, min=0.0, max=1.0, subtype='FACTOR',
+                                 update=overlay.redraw, description="How strongly the groups cover the texture")
     front_bias: FloatProperty(name="Prefer Front/Back", default=0.25, min=0.0, max=1.0, subtype='FACTOR',
                               description="Higher: more of the slanted faces join the front and back photos")
     use_seams: BoolProperty(name="Cut at My Seams", default=False,
@@ -79,7 +93,26 @@ class _MainPanel:
 
         def with_layout(op):
             op.size, op.gap, op.object_gap, op.scope = s.texture_size, s.face_gap, s.object_gap, s.scope
+            op.arrange = s.arrange
             return op
+
+        box = layout.box()
+        col = box.column()
+        col.scale_y = 1.5
+        op = with_layout(col.operator("lowpoly_uv.one_click", icon='SHADERFX'))
+        op.front_bias, op.use_seams, op.head_density = s.front_bias, s.use_seams, s.head_density
+        box.prop(s, "head_density", slider=True)
+
+        box = layout.box()
+        row = box.row()
+        row.prop(s, "show_groups", icon='GROUP_UVS')
+        row.operator("lowpoly_uv.picture", icon='IMAGE_DATA').size = s.texture_size
+        if s.show_groups:
+            box.row().prop(s, "color_by", expand=True)
+            box.prop(s, "group_opacity", slider=True)
+        row = box.row(align=True)
+        row.operator("lowpoly_uv.color_model", icon='SHADING_SOLID').show = True
+        row.operator("lowpoly_uv.color_model", text="", icon='X').show = False
 
         box = layout.box()
         box.label(text="1. Setup", icon='MATERIAL')
@@ -98,6 +131,7 @@ class _MainPanel:
         col = box.column(align=True)
         col.prop(s, "face_gap")
         col.prop(s, "object_gap")
+        box.prop(s, "arrange")
         box.prop(s, "scope")
         box.prop(s, "upright")
         with_layout(box.operator("lowpoly_uv.fill_texture", icon='UV_ISLANDSEL')).upright = s.upright
@@ -170,7 +204,7 @@ class LPUV_PT_manual(bpy.types.Panel):
         op.custom_min, op.custom_max = s.custom_min, s.custom_max
 
 
-classes = (LPUV_Settings, *operators.classes, *atlas_ops.classes,
+classes = (LPUV_Settings, *operators.classes, *atlas_ops.classes, *picture_ops.classes,
            LPUV_PT_panel, LPUV_PT_panel_3d, LPUV_PT_manual)
 
 
@@ -179,9 +213,11 @@ def register():
         bpy.utils.register_class(cls)
     bpy.types.Scene.lowpoly_uv = PointerProperty(type=LPUV_Settings)
     atlas_ops.register()
+    overlay.register()
 
 
 def unregister():
+    overlay.unregister()
     atlas_ops.unregister()
     del bpy.types.Scene.lowpoly_uv
     for cls in reversed(classes):
