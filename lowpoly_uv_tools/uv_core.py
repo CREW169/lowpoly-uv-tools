@@ -1,9 +1,10 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Pure bmesh helpers: no operators, no UI. Raise UVToolError for user-facing failures."""
+"""Bmesh helpers: no operators, no UI. Raise UVToolError for user-facing failures."""
 
 import math
 from collections import deque
 
+import bpy
 from mathutils import Vector
 
 UV_EPS = 1e-5
@@ -11,6 +12,25 @@ UV_EPS = 1e-5
 
 class UVToolError(Exception):
     """An error whose message is shown to the user as-is."""
+
+
+def tool_running():
+    """True while a tool such as Move is being dragged in any window.
+
+    Code that Blender runs on its own (drawing, property getters, timers) must not touch a mesh in
+    Edit Mode then, not even to read it: bmesh.from_edit_mesh() makes Blender store the mesh's UVs
+    somewhere else in memory, the tool keeps writing to the old place, and Blender crashes.
+    """
+    for window in bpy.context.window_manager.windows:
+        for op in window.modal_operators:
+            cls = getattr(bpy.types, op.bl_idname, None)
+            # Add-on tools may run all day (e.g. a key display) and hold no such memory themselves.
+            # Macros do: they wrap Blender's own tools.
+            if (isinstance(cls, type) and issubclass(cls, bpy.types.Operator)
+                    and "modal" in vars(cls)):
+                continue
+            return True
+    return False
 
 
 # ---------------------------------------------------------------------------

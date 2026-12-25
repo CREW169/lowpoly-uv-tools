@@ -8,7 +8,8 @@ meshes if fewer than two are selected): Match Model, extra **Head Detail** (2x b
 arrangement, object colors, and the picture. It starts over, so earlier UVs and densities are replaced.
 
 - **Show Groups** colors every object's faces in the UV Editor, with a frame and its name. **Object / View** switches
-  between one color per object and one per photo direction. While painting only the frames and names are shown.
+  between one color per object and one per photo direction. While painting or
+  moving islands only the frames and names are shown; the colors come back when you let go.
 - **Color Model by Object** shows the same colors in the Solid 3D View; the X goes back to material colors.
 - **Update Picture** redraws the picture after later changes. Next to the .blend it saves `<file>_UV_Picture.png`
   (texture by object, texture by view, front, back) and `<file>_UV_Color_Map.png` (the first square, exactly the size

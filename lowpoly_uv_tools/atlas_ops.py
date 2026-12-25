@@ -319,8 +319,18 @@ def apply_density(context, value, options):
     return count, laid_out
 
 
+_shown_density = 1.0
+
+
 def read_density(context):
-    """Density of the first selected face (for the slider)."""
+    """Density of the first selected face (for the slider, which asks on every redraw)."""
+    global _shown_density
+    if not core.tool_running():
+        _shown_density = _read_density(context)
+    return _shown_density
+
+
+def _read_density(context):
     for obj in selected_meshes(context):
         me = obj.data
         if me.is_editmode:

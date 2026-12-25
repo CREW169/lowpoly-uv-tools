@@ -1070,6 +1070,41 @@ def groups_overlay_data():
 
 
 @test
+def nothing_reads_the_mesh_while_a_tool_runs():
+    """bmesh.from_edit_mesh() during a drag moves the UVs in memory and crashes Blender."""
+    objs = body()
+    bpy.ops.lowpoly_uv.one_click()
+    s = bpy.context.scene.lowpoly_uv
+    bpy.context.view_layer.objects.active = objs[0]
+    bpy.ops.object.mode_set(mode='EDIT')
+    bpy.ops.mesh.select_all(action='SELECT')
+    density = s.density
+    overlay.groups(bpy.context, False)
+    real, running = bmesh.from_edit_mesh, uv_core.tool_running
+
+    def forbidden(_me):
+        raise AssertionError("read the mesh during a drag")
+    try:
+        bmesh.from_edit_mesh, uv_core.tool_running = forbidden, lambda: True
+        overlay._changed()
+        assert overlay._refresh() == overlay.WAIT  # looks again later
+        assert overlay._cache  # frames and names stay
+        assert atlas_ops.read_density(bpy.context) == density
+    finally:
+        bmesh.from_edit_mesh, uv_core.tool_running = real, running
+    assert not uv_core.tool_running()
+    bm = bmesh.from_edit_mesh(objs[0].data)
+    uv = bm.loops.layers.uv.active
+    for f in bm.faces:
+        for l in f.loops:
+            l[uv].uv.x += 0.25
+    before = overlay._cache[overlay._key(bpy.context, False)][0]["box"][0]
+    after = overlay.groups(bpy.context, False)[0]["box"][0]
+    assert abs(after - before - 0.25) < 1e-5  # catches up afterwards
+    bpy.ops.object.mode_set(mode='OBJECT')
+
+
+@test
 def picture_matches_layout():
     import tempfile
     objs = body()
