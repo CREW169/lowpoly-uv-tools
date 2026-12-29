@@ -142,6 +142,7 @@ class _MainPanel:
         row = box.row(align=True)
         for value in (0.5, 1.0, 1.5, 2.0):
             with_layout(row.operator("lowpoly_uv.set_density", text=f"{value:g}x")).density = value
+        box.operator("lowpoly_uv.equalize", icon='MOD_LENGTH').size = s.texture_size
 
         layout.operator("lowpoly_uv.check", icon='CHECKMARK').size = s.texture_size
 

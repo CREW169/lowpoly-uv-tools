@@ -779,6 +779,67 @@ def _poly_area(p):
 # Check
 # ---------------------------------------------------------------------------
 
+def uv_islands(md):
+    """Lists of face ids that hang together in the UV map."""
+    faces = md.faces
+    span = max((max(abs(c) for c in uv) for f in faces for uv in f.uv), default=1.0) or 1.0
+    near = max(1e-5, span * 1e-6)
+    left, out = set(range(len(faces))), []
+    while left:
+        island = [left.pop()]
+        for a in island:  # grows while we walk it
+            for b, a0, a1, b0, b1, _ in faces[a].nbrs:
+                if (b in left and (faces[a].uv[a0] - faces[b].uv[b0]).length < near
+                        and (faces[a].uv[a1] - faces[b].uv[b1]).length < near):
+                    left.discard(b)
+                    island.append(b)
+        out.append(island)
+    return out
+
+
+def equalize(meshes, picked):
+    """Give all islands with a picked face the same texture area per area on the model.
+
+    picked: {mesh number: face ids}. Every island is resized around its own middle; together they
+    keep the area they had. The sizes are also kept as density, so a later layout() repeats them.
+    Returns (resized islands as [(mesh number, face ids)], islands skipped for having no UV area).
+    """
+    chosen, skipped, units = [], 0, []
+    for m, md in enumerate(meshes):
+        want = set(picked.get(m, ()))
+        for ids in uv_islands(md):
+            world = sum(md.faces[i].area for i in ids)
+            flat = sum(abs(_poly_area(md.faces[i].uv)) for i in ids)
+            if world < 1e-12 or flat < 1e-12:
+                skipped += not want.isdisjoint(ids)
+                continue
+            scale = photo_scale(md, ids) or island_scale(md, ids)  # what layout() goes by
+            units.append((scale / md.faces[ids[0]].density, world))
+            if not want.isdisjoint(ids):
+                chosen.append((m, ids, scale, world, flat))
+    if len(chosen) < 2:
+        return [], skipped
+    # Texture scale that stands for density 1 (the middle one, so odd islands don't matter)
+    units.sort()
+    half, unit = sum(w for _, w in units) / 2, units[-1][0]
+    for value, w in units:
+        half -= w
+        if half <= 0:
+            unit = value
+            break
+    target = sum(c[4] for c in chosen) / sum(c[3] for c in chosen)
+    for m, ids, scale, world, flat in chosen:
+        faces = meshes[m].faces
+        k = math.sqrt(target * world / flat)
+        xs, ys = [uv.x for i in ids for uv in faces[i].uv], [uv.y for i in ids for uv in faces[i].uv]
+        mid = Vector(((min(xs) + max(xs)) / 2, (min(ys) + max(ys)) / 2))
+        density = min(max(round(scale * k / unit, 4), 0.1), 8.0)
+        for i in ids:
+            faces[i].uv = [mid + (uv - mid) * k for uv in faces[i].uv]
+            faces[i].density = density
+    return [(m, ids) for m, ids, *_ in chosen], skipped
+
+
 def find_problems(meshes, size=512):
     """{problem: set of (mesh number, face id)} for overlapping, flipped, collapsed, outside."""
     bad = {"overlapping": set(), "flipped": set(), "collapsed": set(), "outside": set()}

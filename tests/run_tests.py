@@ -941,6 +941,82 @@ def density_faces_and_back():
     assert len(atlas.build_pieces(atlas.load(objs[3]))) == islands  # the cut-out faces rejoined
 
 
+def true_densities(obj, ids=None):
+    """sqrt(UV area / area on the model) of every island (with a face in ids)."""
+    md = atlas.load(obj)
+    return [math.sqrt(sum(abs(atlas._poly_area(md.faces[i].uv)) for i in isl)
+                      / sum(md.faces[i].area for i in isl))
+            for isl in atlas.uv_islands(md) if ids is None or set(ids) & set(isl)]
+
+
+def spread(values):
+    return max(values) / min(values)
+
+
+@test
+def equalize_objects_and_fill():
+    objs = character()
+    bpy.ops.lowpoly_uv.match_model()
+    for o, k in zip(objs, (1, 0.4, 0.7, 0.9)):  # somebody scaled the islands by hand
+        md = atlas.load(o)
+        for f in md.faces:
+            f.uv = [uv * k for uv in f.uv]
+        atlas.store(md)
+    every = lambda: [d for o in objs for d in true_densities(o)]  # noqa: E731
+    area = lambda: sum(abs(atlas._poly_area(f.uv)) for o in objs for f in atlas.load(o).faces)  # noqa: E731
+    before = area()
+    assert spread(every()) > 2
+    assert bpy.ops.lowpoly_uv.equalize() == {'FINISHED'}
+    assert spread(every()) < 1.001, spread(every())
+    assert abs(area() / before - 1) < 1e-3  # same room in total
+    bpy.ops.lowpoly_uv.fill_texture()
+    assert_clean(objs)
+    assert spread(every()) < 1.01, spread(every())  # the layout remembers it
+
+
+@test
+def equalize_selected_faces_only():
+    for sync in (True, False):
+        objs = character()
+        bpy.context.scene.tool_settings.use_uv_select_sync = sync
+        bpy.ops.lowpoly_uv.match_model()
+        obj = objs[0]
+        pick(obj)
+        bm, uv = edit(obj)
+        for o in objs[1:]:
+            o.select_set(True)  # selected, but not in Edit Mode: must stay as they are
+        islands = atlas.uv_islands(atlas.load(obj))
+        chosen = islands[:3]
+        for k, isl in enumerate(chosen):
+            for i in isl:
+                for l in bm.faces[i].loops:
+                    l[uv].uv *= 0.5 + 0.2 * k
+        for f in bm.faces:
+            f.select_set(False)
+        ids = [isl[0] for isl in chosen]  # one face of each is enough
+        bpy.context.tool_settings.mesh_select_mode = (False, False, True)
+        for i in ids:
+            bm.faces[i].select_set(True)
+        bmesh.update_edit_mesh(obj.data)
+        others = [uvs_of(o) for o in objs[1:]]
+        rest = [i for isl in islands[3:] for i in isl]
+        faces = atlas.load(obj).faces
+        old = {i: [tuple(p) for p in faces[i].uv] for i in rest}
+        assert spread(true_densities(obj, ids)) > 1.05
+        assert bpy.ops.lowpoly_uv.equalize() == {'FINISHED'}
+        assert spread(true_densities(obj, ids)) < 1.001
+        faces = atlas.load(obj).faces
+        assert old == {i: [tuple(p) for p in faces[i].uv] for i in rest}  # nothing else moved
+        assert others == [uvs_of(o) for o in objs[1:]]
+        bpy.ops.mesh.select_all(action='DESELECT')
+        expect_error(bpy.ops.lowpoly_uv.equalize, "No faces selected")
+        bm = bmesh.from_edit_mesh(obj.data)
+        bm.faces.ensure_lookup_table()
+        bm.faces[ids[0]].select_set(True)
+        bmesh.update_edit_mesh(obj.data)
+        expect_error(bpy.ops.lowpoly_uv.equalize, "at least two")
+
+
 @test
 def density_undo_other_objects():
     """Undo in Edit Mode must also bring back the objects that are not being edited."""
@@ -1201,7 +1277,7 @@ def panels_draw():
                 layout = FakeLayout()
             getattr(bpy.types, name).draw(Stub(), bpy.context)
     s.pack_region = 'FULL'
-    assert len(FakeLayout.used) == 11, FakeLayout.used
+    assert len(FakeLayout.used) == 12, FakeLayout.used
 
 
 @test

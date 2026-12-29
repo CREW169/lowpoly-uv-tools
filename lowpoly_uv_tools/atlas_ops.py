@@ -365,6 +365,43 @@ class LPUV_OT_set_density(_MeshPoll, _LayoutProps, bpy.types.Operator):
         return {'FINISHED'}
 
 
+class LPUV_OT_equalize(_MeshPoll, bpy.types.Operator):
+    """Give all selected islands the same pixel density (pixels per size on the model). They are
+resized in place. Edit Mode: islands with a selected face. Object Mode: all islands"""
+    bl_idname = "lowpoly_uv.equalize"
+    bl_label = "Equalize Density"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    size: EnumProperty(name="Texture Size", items=TEXTURE_SIZES, default="512",
+                       description="Only used to look for overlaps afterwards")
+
+    def execute(self, context):
+        try:
+            targets = _targets(context)
+            if context.mode == 'EDIT_MESH':  # objects that are not being edited have no selected faces
+                targets = [(o, ids) for o, ids in targets if o.data.is_editmode]
+            if not any(ids for _, ids in targets):
+                raise UVToolError("No faces selected: select the islands to equalize")
+            meshes, _ = load_all(texture_objects(context))
+            number = {md.obj.data: m for m, md in enumerate(meshes)}
+            old = atlas.find_problems(meshes, int(self.size))
+            done, skipped = atlas.equalize(meshes, {number[o.data]: ids for o, ids in targets})
+            if not done:
+                raise UVToolError("Select faces of at least two unwrapped islands")
+        except UVToolError as ex:
+            self.report({'ERROR'}, str(ex))
+            return {'CANCELLED'}
+        for m in {m for m, _ in done}:
+            atlas.store(meshes[m])
+        msg = f"{len(done)} islands now have the same pixel density"
+        notes = [f"{skipped} without usable UVs skipped"] if skipped else []
+        new = atlas.find_problems(meshes, int(self.size))
+        if any(new[k] - old[k] for k in ("overlapping", "outside")):
+            notes.append("some now overlap or stick out: press Fill Texture to make room")
+        self.report({'WARNING'} if notes else {'INFO'}, "; ".join([msg] + notes))
+        return {'FINISHED'}
+
+
 class LPUV_OT_check(_MeshPoll, bpy.types.Operator):
     """Look for overlapping, mirrored, collapsed or out-of-texture faces in all objects of this
 texture. In Edit Mode the faces found are selected"""
@@ -399,7 +436,7 @@ texture. In Edit Mode the faces found are selected"""
         return {'FINISHED'}
 
 
-classes = (LPUV_OT_match_model, LPUV_OT_fill_texture, LPUV_OT_set_density, LPUV_OT_check)
+classes = (LPUV_OT_match_model, LPUV_OT_fill_texture, LPUV_OT_set_density, LPUV_OT_equalize, LPUV_OT_check)
 HANDLERS = (bpy.app.handlers.undo_post, bpy.app.handlers.redo_post)
 
 
