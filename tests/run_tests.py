@@ -495,12 +495,14 @@ def _check_pack(region, margin_px, size, rotate=True, custom=None, sync=False):
     after_rest = [l[uv].uv.copy() for f in rest for l in f.loops]
     assert all((a - b).length < 1e-6 for a, b in zip(before_rest, after_rest)), "unselected islands moved"
     # shapes not distorted: each island's face aspect preserved (cube faces are squares)
-    for isl in uv_core.uv_islands(chosen, uv, chosen):
+    # Use the islands from before: without a margin two of them can end up edge to edge, and
+    # searching again would then take the pair for one island.
+    for isl in islands[:4]:
         a, b, c, d = uv_core.uv_bounds([l for f in isl for l in f.loops], uv)
         assert abs((c - a) - (d - b)) < 1e-4, f"island distorted: {(c - a):.4f} x {(d - b):.4f}"
     # islands don't overlap and keep the margin between them
     boxes = [uv_core.uv_bounds([l for f in isl for l in f.loops], uv)
-             for isl in uv_core.uv_islands(chosen, uv, chosen)]
+             for isl in islands[:4]]
     for i in range(len(boxes)):
         for j in range(i + 1, len(boxes)):
             a, b = boxes[i], boxes[j]
@@ -556,7 +558,8 @@ def pack_custom():
 
 @test
 def pack_zero_margin():
-    _check_pack('BOTTOM', 0, 512)
+    for _ in range(20):  # the arrangement varies from run to run
+        _check_pack('BOTTOM', 0, 512)
 
 
 @test
