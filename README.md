@@ -54,3 +54,6 @@ then Edit > Preferences > Get Extensions > ⌄ > Install from Disk… and pick t
 ```
 blender -b --factory-startup --python tests/run_tests.py
 ```
+
+## Also in this repository
+[Palette Harmony](palette_harmony/README.md): a separate add-on for building color palettes.

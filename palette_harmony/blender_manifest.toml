@@ -1,0 +1,17 @@
+schema_version = "1.0.0"
+
+id = "palette_harmony"
+version = "0.2.0"
+name = "Palette Harmony"
+tagline = "Color palettes with locks, harmony options and PNG export"
+maintainer = "Low Poly UV Tools contributors"
+type = "add-on"
+
+blender_version_min = "5.0.0"
+
+license = ["SPDX:GPL-3.0-or-later"]
+tags = ["Paint", "Material"]
+
+[permissions]
+files = "Save and load palettes as PNG pictures"
+clipboard = "Copy and paste color codes and Coolors links"
